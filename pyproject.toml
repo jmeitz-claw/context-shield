@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "context-shield"
+version = "1.1.0"
+description = "Deterministic, local-first untrusted-data sanitizer and prompt-injection defense MCP server, CLI, and CI gate"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [
+  { name = "Jon Meitz" }
+]
+keywords = ["prompt-injection", "mcp", "sanitizer", "rag", "security", "llm", "agents"]
+dependencies = []
+
+[project.scripts]
+context-shield = "context_shield.cli:main"
+context-shield-mcp = "context_shield.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["context_shield*"]
