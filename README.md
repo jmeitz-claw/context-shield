@@ -1,5 +1,7 @@
 # ContextShield (context-shield)
 
+PyPI package name: **context-shield-cli** (`pip install context-shield-cli`). The installed command remains `context-shield`.
+
 **ContextShield cleans web pages, emails, and files on your computer before an AI agent reads them, removing hidden instructions and secrets.**
 
 The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/ykcrdj)** for $39, one-time.
@@ -10,23 +12,30 @@ Python 3.9 or newer. Uses only the Python standard library.
 
 ## Quick start
 
-Run these commands in any folder. Requires Python 3.9 or newer and Git.
+Run these commands in any folder. Requires Python 3.9 or newer.
 
 ```bash
-# Planned switch after our PyPI release: pip install context-shield-cli
-pip install "git+https://github.com/jmeitz-claw/context-shield@v1.1.0"
+pip install context-shield-cli
 context-shield demo
 ```
 
 Scans a built-in sample email and shows which content was removed or redacted.
 
-The PyPI package named `context-shield` belongs to a different project. This release installs directly from GitHub.
-
-**Note for v1.1.0:** After running `context-shield init` from this tagged release, use the install step from the current [CI template](https://github.com/jmeitz-claw/context-shield/blob/main/ci-templates/context-shield.yml). The v1.1.0 initializer still generates the old install command.
-
-To install from a local copy instead, run `pip install --no-deps .` in a [clone of this repository](https://github.com/jmeitz-claw/context-shield) or in the extracted Gumroad download.
-
 ![ContextShield terminal demo](assets/context-shield-terminal-demo.gif)
+
+The PyPI package named `context-shield` belongs to a different project. Use `context-shield-cli` for this tool.
+
+## Install from GitHub
+
+Alternatively, install from source:
+
+```bash
+git clone https://github.com/jmeitz-claw/context-shield.git
+cd context-shield
+pip install --no-deps .
+```
+
+You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 

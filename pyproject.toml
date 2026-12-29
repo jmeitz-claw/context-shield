@@ -1,24 +1,68 @@
 [build-system]
-requires = ["setuptools>=77.0"]
+requires = [
+    "setuptools>=77.0",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "context-shield"
-version = "1.1.0"
+name = "context-shield-cli"
+version = "1.1.1"
 description = "Deterministic, local-first untrusted-data sanitizer and prompt-injection defense MCP server, CLI, and CI gate"
-readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 authors = [
-  { name = "Jon Meitz" }
+    { name = "Jon Meitz" },
 ]
-keywords = ["prompt-injection", "mcp", "sanitizer", "rag", "security", "llm", "agents"]
-dependencies = []
+keywords = [
+    "prompt-injection",
+    "mcp",
+    "sanitizer",
+    "rag",
+    "security",
+    "llm",
+    "agents",
+]
+dependencies = [
+]
+license-files = [
+    "LICENSE",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Text Processing",
+]
+
+[project.readme]
+file = "README.md"
+content-type = "text/markdown"
 
 [project.scripts]
 context-shield = "context_shield.cli:main"
 context-shield-mcp = "context_shield.mcp_server:main"
 
+[project.urls]
+Homepage = "https://github.com/jmeitz-claw/context-shield"
+Repository = "https://github.com/jmeitz-claw/context-shield"
+Source = "https://github.com/jmeitz-claw/context-shield"
+Issues = "https://github.com/jmeitz-claw/context-shield/issues"
+Changelog = "https://github.com/jmeitz-claw/context-shield/blob/main/CHANGELOG.md"
+Gumroad = "https://meitzcraft7.gumroad.com/l/ykcrdj"
+
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["context_shield*"]
+where = [
+    ".",
+]
+include = [
+    "context_shield*",
+]

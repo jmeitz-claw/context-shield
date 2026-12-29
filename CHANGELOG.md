@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 - 2026-12-28
+
+- Published to PyPI as `context-shield-cli`.
+- `init` and the CI template now generate `pip install context-shield-cli`, replacing the incorrect install command in the previous tagged release.
+
 ## 1.1.0 - 2026-12-28
 
 Skeptical-developer audit: performance, ReDoS resistance, and bypass closures.
