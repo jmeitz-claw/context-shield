@@ -1,24 +1,39 @@
-# ContextShield (`context-shield`)
+# ContextShield (context-shield)
+
+**ContextShield cleans web pages, emails, and files on your computer before an AI agent reads them, removing hidden instructions and secrets.**
+
+The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/ykcrdj)** for $39, one-time.
+
+Python 3.9 or newer. Uses only the Python standard library.
+
+## Quick start
+
+Run these commands in a cloned copy of this repository (`git clone https://github.com/jmeitz-claw/context-shield.git && cd context-shield`) or in the extracted Gumroad download. Requires Python 3.9 or newer.
+
+```bash
+pip install --no-deps .
+context-shield demo
+```
+
+Scans a built-in sample email and shows which content was removed or redacted.
+
+![ContextShield terminal demo](assets/context-shield-terminal-demo.gif)
+
+## Benchmark at a glance
+
+Scanned 232 files from pallets/click in 2.29 seconds with 0 findings. On a separate labeled suite of 46 cases, removed all 31 planted payloads with 0 false positives on 15 clean controls. Pattern-based detection cannot guarantee that every prompt injection is found. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
+
+## Ways to use ContextShield
 
 Deterministic, zero-dependency, local-first untrusted-data sanitizer and prompt-injection defense. Use it as an MCP server that agents call before ingesting web pages, emails, RAG chunks, or tool outputs, as a CLI, or as a CI corpus-hygiene gate.
 
 Pure Python 3.9+ standard library. No network calls, no model calls.
 
-## Install
+## Sanitize your own files
+
+Replace `page.html`, `./rag-corpus`, and `fenced.txt` with your own files.
 
 ```bash
-# Install from source (GitHub clone or extracted release zip)
-pip install --no-deps .
-
-# Or install the wheel included in the release zip
-pip install wheels/context_shield-1.1.0-py3-none-any.whl
-context-shield --version
-```
-
-## Quick start
-
-```bash
-context-shield demo                       # multi-vector poisoned email walkthrough
 context-shield sanitize page.html --json  # fenced output + receipt
 context-shield sanitize page.html --mode quarantine
 context-shield sanitize page.html --mode block --fail-on high
@@ -31,6 +46,9 @@ context-shield-mcp                        # stdio MCP server
 Exit codes: `0` clean / below threshold, `1` severity threshold exceeded or fence tampered, `2` CLI, config, malformed input, or `--max-bytes` exceeded.
 
 `--max-bytes N` (sanitize/scan, also `max_bytes` in MCP calls and config) rejects inputs larger than N UTF-8 bytes with a structured `input_too_large` error instead of scanning them.
+
+
+To install from the Gumroad download instead of a clone, run `pip install wheels/context_shield-1.1.0-py3-none-any.whl` in the extracted folder.
 
 ## Rules
 
@@ -69,8 +87,29 @@ Forged boundary tags inside the payload are removed. `verify_fence` checks struc
 
 `sanitize_text`, `sanitize_batch`, `inspect_payload`, `verify_fence`, `shield_policy_info`. Both `Content-Length` framing (any header order, size bounded) and NDJSON framing are supported.
 
-See `BENCHMARK_OSS.md` for the real-world benchmark and `ci-templates/context-shield.yml` for the CI gate.
+See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for the real-world benchmark and [ci-templates/context-shield.yml](ci-templates/context-shield.yml) for the CI gate.
+
+## Related tools
+
+| Tool | What it does |
+| --- | --- |
+| [ToolGate](https://github.com/jmeitz-claw/tool-gate) | Enforce permissions, spending limits, and secret redaction during tool calls. [Store page](https://meitzcraft7.gumroad.com/l/dgshdi). |
+| [MCPLock](https://github.com/jmeitz-claw/mcp-lock) | Detect changed or suspicious tools used by AI agents. [Store page](https://meitzcraft7.gumroad.com/l/mjtrsw). |
+| [Agent CI Suite v2](https://github.com/jmeitz-claw/agent-ci) | Run MCP tool, replay, and loop checks together on each pull request. [Store page](https://meitzcraft7.gumroad.com/l/fbftpk). |
+
+<details>
+<summary>More tools from the same developer</summary>
+
+- [Local-First Hypothesis Swarm](https://github.com/jmeitz-claw/hypothesis-swarm-obsidian): Research ideas locally and save ranked evidence for Obsidian. [Store page](https://meitzcraft7.gumroad.com/l/zsbrgn).
+- [EvalDiff](https://github.com/jmeitz-claw/eval-diff): Compare agent behavior before and after a model or prompt change. [Store page](https://meitzcraft7.gumroad.com/l/sazloi).
+- [PerfBisect](https://github.com/jmeitz-claw/perf-bisect): Find the commit that made code slower. [Store page](https://meitzcraft7.gumroad.com/l/twbzdv).
+- [LoopLedger](https://github.com/jmeitz-claw/loop-ledger): Find repeated work and wasted tokens in agent runs. [Store page](https://meitzcraft7.gumroad.com/l/kjlksu).
+- [TraceReplay](https://github.com/jmeitz-claw/trace-replay): Replay recorded agent runs offline and compare behavior. [Store page](https://meitzcraft7.gumroad.com/l/pqxldu).
+- [MergeLease](https://github.com/jmeitz-claw/merge-lease): Coordinate parallel coding agents across Git worktrees. [Store page](https://meitzcraft7.gumroad.com/l/kzzui).
+- [SpliceLab](https://github.com/jmeitz-claw/splice-lab): Merge model weights, layers, and LoRA adapters offline. [Store page](https://meitzcraft7.gumroad.com/l/sxjmqq).
+
+</details>
 
 ## License
 
-MIT
+MIT License. You may use, modify, and redistribute ContextShield under the MIT terms in [LICENSE](LICENSE).
