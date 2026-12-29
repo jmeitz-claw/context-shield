@@ -8,14 +8,21 @@ Python 3.9 or newer. Uses only the Python standard library.
 
 ## Quick start
 
-Run these commands in a cloned copy of this repository (`git clone https://github.com/jmeitz-claw/context-shield.git && cd context-shield`) or in the extracted Gumroad download. Requires Python 3.9 or newer.
+Run these commands in any folder. Requires Python 3.9 or newer and Git.
 
 ```bash
-pip install --no-deps .
+# Planned switch after our PyPI release: pip install context-shield-cli
+pip install "git+https://github.com/jmeitz-claw/context-shield@v1.1.0"
 context-shield demo
 ```
 
 Scans a built-in sample email and shows which content was removed or redacted.
+
+The PyPI package named `context-shield` belongs to a different project. This release installs directly from GitHub.
+
+**Note for v1.1.0:** After running `context-shield init` from this tagged release, use the install step from the current [CI template](https://github.com/jmeitz-claw/context-shield/blob/main/ci-templates/context-shield.yml). The v1.1.0 initializer still generates the old install command.
+
+To install from a local copy instead, run `pip install --no-deps .` in a [clone of this repository](https://github.com/jmeitz-claw/context-shield) or in the extracted Gumroad download.
 
 ![ContextShield terminal demo](assets/context-shield-terminal-demo.gif)
 

@@ -234,7 +234,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install context-shield
+      # Install directly from GitHub. The PyPI package named context-shield is a different project.
+      # Planned switch after our PyPI release: pip install context-shield-cli
+      - run: pip install "git+https://github.com/jmeitz-claw/context-shield@v1.1.0"
       - name: Scan corpus
         run: |
           context-shield scan . --fail-on high \\
