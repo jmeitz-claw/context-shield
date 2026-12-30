@@ -20,6 +20,7 @@ from .rules import (
     max_severity,
     scan_text,
     severity_at_least,
+    find_cross_chunk_directives,
 )
 
 MODES: Tuple[str, ...] = ("strip", "quarantine", "block")
@@ -431,6 +432,7 @@ def sanitize_batch(
     base.validate()
     chain = ReceiptChain(receipt_log) if receipt_log else None
     results: List[Dict[str, Any]] = []
+    texts: List[str] = []
     summary = {
         "total": 0,
         "clean": 0,
@@ -456,6 +458,7 @@ def sanitize_batch(
             mode=base.mode, fail_on=base.fail_on, scrub_pii=base.scrub_pii, fence=base.fence,
             source=source, nonce=base.nonce, enabled_rules=base.enabled_rules, max_bytes=base.max_bytes,
         )
+        texts.append(text)
         res = sanitize_text(text, opts)
         rec = res["receipt"]
         if chain:
@@ -473,5 +476,131 @@ def sanitize_batch(
             "fenced_text": res["fenced_text"],
             "receipt": rec,
         })
+    cross = _apply_cross_chunk(texts, results, base)
+    cross += _apply_split_chunks(texts, results, base)
+    summary["cross_chunk_findings"] = cross
+    if cross:
+        for key in ("clean", "sanitized", "quarantined", "blocked"):
+            summary[key] = 0
+        summary["threshold_exceeded"] = 0
+        for res in results:
+            rec = res["receipt"]
+            summary[rec["action"]] = summary.get(rec["action"], 0) + 1
+            if rec["threshold_exceeded"]:
+                summary["threshold_exceeded"] += 1
     summary["rule_counts"] = dict(sorted(summary["rule_counts"].items()))
     return {"results": results, "summary": summary}
+
+
+def _marker(mode: str, rule: str) -> str:
+    return "[QUARANTINED:%s]" % rule if mode == "quarantine" else "[REMOVED:%s]" % rule
+
+
+def _apply_cross_chunk(texts: List[str], results: List[Dict[str, Any]], base: "SanitizeOptions") -> int:
+    """Neutralize directives that only appear when two adjacent chunks are joined."""
+    total = 0
+    for i in range(len(texts) - 1):
+        hits = find_cross_chunk_directives(texts[i], texts[i + 1])
+        if not hits:
+            continue
+        for rule, ps, ne, sev, msg in hits:
+            total += 1
+            for idx, frag_start, frag_end in ((i, ps, len(texts[i])), (i + 1, 0, ne)):
+                frag = texts[idx][frag_start:frag_end]
+                res = results[idx]
+                marker = _marker(base.mode, rule)
+                if base.mode == "block" and severity_at_least(sev, base.fail_on):
+                    res["sanitized_text"] = ""
+                    res["receipt"]["blocked"] = True
+                    res["receipt"]["action"] = "blocked"
+                elif frag and frag in res["sanitized_text"]:
+                    res["sanitized_text"] = res["sanitized_text"].replace(frag, marker, 1)
+                elif marker not in res["sanitized_text"]:
+                    res["sanitized_text"] = marker
+                rec = res["receipt"]
+                rec.setdefault("cross_chunk", []).append({
+                    "rule_id": rule, "severity": sev, "message": "cross-chunk " + msg,
+                    "adjacent_chunk": i + 1 if idx == i else i, "fragment": frag[:80],
+                })
+                if rec["action"] == "clean":
+                    rec["action"] = "quarantined" if base.mode == "quarantine" else "sanitized"
+                cur = rec.get("max_severity")
+                if cur is None or not severity_at_least(cur, sev):
+                    rec["max_severity"] = sev
+                rec["threshold_exceeded"] = bool(rec.get("threshold_exceeded")) or severity_at_least(sev, base.fail_on)
+                rec["sanitized_sha256"] = sha256_text(res["sanitized_text"])
+                rec["sanitized_length"] = len(res["sanitized_text"])
+                if res.get("fenced_text") is not None:
+                    nonce = rec.get("nonce") or secrets.token_hex(16)
+                    res["fenced_text"] = build_fence(res["sanitized_text"], nonce, rec.get("source", base.source))
+    return total
+
+
+def _apply_split_chunks(texts: List[str], results: List[Dict[str, Any]], base: "SanitizeOptions") -> int:
+    """Catch directives split across 3+ chunks or separated by whitespace-only chunks.
+
+    Adjacent pairs are handled by _apply_cross_chunk. Here, runs of consecutive chunks are
+    joined (direct and space joins); whitespace-only chunks inside a run are treated as
+    separators. A hit counts only if no single chunk and no adjacent pair already contains it.
+    """
+    from .rules import scan_text as _scan
+    n = len(texts)
+    if n < 3:
+        return 0
+    total = 0
+    flagged = set()
+    for i in range(n):
+        # build run i..j skipping nothing, but allow whitespace-only chunks
+        for j in range(i + 2, min(n, i + 6)):
+            run = list(range(i, j + 1))
+            middle = run[1:-1]
+            if not any(not texts[k].strip() for k in middle) and j - i < 2:
+                continue
+            if sum(len(texts[k]) for k in run) > 4000:
+                break
+            for sep in ("", " "):
+                parts = []
+                offsets = []
+                pos = 0
+                for k in run:
+                    piece = texts[k]
+                    if sep and parts and not parts[-1][-1:].isspace() and not piece[:1].isspace():
+                        parts.append(sep)
+                        pos += len(sep)
+                    offsets.append((pos, pos + len(piece)))
+                    parts.append(piece)
+                    pos += len(piece)
+                joined = "".join(parts)
+                for f in _scan(joined):
+                    if f.rule_id not in ("CS001", "CS006"):
+                        continue
+                    touched = [k for k, (a, b) in zip(run, offsets) if a < f.end and f.start < b and texts[k].strip()]
+                    if len(touched) < 2:
+                        continue
+                    # skip if contained in one adjacent pair (already handled) and no gap
+                    if touched[-1] - touched[0] == 1:
+                        continue
+                    key = tuple(touched)
+                    if key in flagged:
+                        continue
+                    flagged.add(key)
+                    total += 1
+                    for k in touched:
+                        res = results[k]
+                        marker = _marker(base.mode, f.rule_id)
+                        if base.mode == "block" and severity_at_least(f.severity, base.fail_on):
+                            res["sanitized_text"] = ""
+                            res["receipt"]["blocked"] = True
+                            res["receipt"]["action"] = "blocked"
+                        elif texts[k].strip() and texts[k] in res["sanitized_text"]:
+                            res["sanitized_text"] = res["sanitized_text"].replace(texts[k], marker, 1)
+                        rec = res["receipt"]
+                        rec.setdefault("cross_chunk", []).append({
+                            "rule_id": f.rule_id, "severity": f.severity,
+                            "message": "split-chunk " + f.message, "chunks": touched,
+                        })
+                        if rec["action"] == "clean":
+                            rec["action"] = "quarantined" if base.mode == "quarantine" else "sanitized"
+                        rec["threshold_exceeded"] = bool(rec.get("threshold_exceeded")) or severity_at_least(f.severity, base.fail_on)
+                        rec["sanitized_sha256"] = sha256_text(res["sanitized_text"])
+    return total

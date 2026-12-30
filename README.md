@@ -4,11 +4,28 @@ PyPI package name: **context-shield-cli** (`pip install context-shield-cli`). Th
 
 **ContextShield cleans web pages, emails, and files on your computer before an AI agent reads them, removing hidden instructions and secrets.**
 
-The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/ykcrdj)** for a pay-what-you-want price starting at $9 (suggested $19), one-time.
+**ContextShield Lite** is the free edition, available here and on PyPI under the MIT License. **[ContextShield Pro](https://meitzcraft7.gumroad.com/l/ykcrdj)** adds the MCP server (`mcp`, `context-shield-mcp`), `init` scaffolding, `verify-log` receipt-chain verification, and CI reports (PR-comment Markdown, SARIF, step summaries, CI template). ContextShield Pro is pay-what-you-want, starting at $9 (suggested $19), one-time.
 
 Also available as the **[Agent Safety Bundle](https://meitzcraft7.gumroad.com/l/cqzwpx)**: ContextShield, ToolGate, and MCPLock together for $29, one-time ($37 if bought separately).
 
 Python 3.9 or newer. Uses only the Python standard library.
+
+## Lite and Pro
+
+| Feature | Lite (free, this repository) | Pro ([Gumroad](https://meitzcraft7.gumroad.com/l/ykcrdj)) |
+| --- | --- | --- |
+| Every detection rule CS001-CS008, including secrets and optional PII scrubbing | Yes | Yes |
+| Obfuscation checks: markup and comment splits, Markdown emphasis and links, spaced, dotted and slash-separated letters, leetspeak, combining marks, line-break splits, reversed text, UTF-7 and unicode escapes | Yes | Yes |
+| `sanitize_batch` cross-chunk and split-chunk detection (adjacent chunks and splits across 3+ chunks) | Yes | Yes |
+| `sanitize` (strip, quarantine, block), provenance fence, receipts and `--receipt-log` writing | Yes | Yes |
+| `scan` with text and JSON output (`--json`, `--out-json`), `verify-fence`, `demo` | Yes | Yes |
+| Python library API (`sanitize_text`, `sanitize_batch`, `scan_text`, `inspect_payload`, `verify_fence`) | Yes | Yes |
+| MCP server (`mcp`, `context-shield-mcp`) with `sanitize_text`, `sanitize_batch`, `inspect_payload`, `verify_fence`, `shield_policy_info` | Pro | Yes |
+| `init`: MCP configs, CI workflow and default config | Pro | Yes |
+| `verify-log`: check a hash-chained receipt log | Pro | Yes |
+| PR-comment Markdown (`--out-md`), SARIF 2.1.0 (`--out-sarif`), GitHub step summary, CI template | Pro | Yes |
+
+If you run a Pro-only command or report option, Lite prints a one-line note with the Pro link and exits with code 2. Lite writes the same receipt log format as Pro, so logs written by Lite can be checked later with Pro's `verify-log`. In Lite, `scan` prints a plain text report; use `--json` or `--out-json` for machine-readable output.
 
 ## Quick start
 
@@ -43,7 +60,7 @@ Scanned 232 files from pallets/click in 2.29 seconds with 0 findings. On a separ
 
 ## Ways to use ContextShield
 
-Deterministic, zero-dependency, local-first untrusted-data sanitizer and prompt-injection defense. Use it as an MCP server that agents call before ingesting web pages, emails, RAG chunks, or tool outputs, as a CLI, or as a CI corpus-hygiene gate.
+Deterministic, zero-dependency, local-first untrusted-data sanitizer and prompt-injection defense. Use it as a CLI or Python library before an agent ingests web pages, emails, RAG chunks, or tool outputs. The MCP server and CI corpus-hygiene gate are part of ContextShield Pro.
 
 Pure Python 3.9+ standard library. No network calls, no model calls.
 
@@ -55,18 +72,16 @@ Replace `page.html`, `./rag-corpus`, and `fenced.txt` with your own files.
 context-shield sanitize page.html --json  # fenced output + receipt
 context-shield sanitize page.html --mode quarantine
 context-shield sanitize page.html --mode block --fail-on high
-context-shield scan ./rag-corpus --out-sarif context-shield.sarif --out-md comment.md
+context-shield scan ./rag-corpus --json        # or --out-json report.json
 context-shield verify-fence fenced.txt
-context-shield init .                     # MCP configs, CI workflow, default config
-context-shield-mcp                        # stdio MCP server
 ```
 
-Exit codes: `0` clean / below threshold, `1` severity threshold exceeded or fence tampered, `2` CLI, config, malformed input, or `--max-bytes` exceeded.
+Exit codes: `0` clean / below threshold, `1` severity threshold exceeded or fence tampered, `2` CLI, config, malformed input, `--max-bytes` exceeded, or a Pro-only command or option.
 
-`--max-bytes N` (sanitize/scan, also `max_bytes` in MCP calls and config) rejects inputs larger than N UTF-8 bytes with a structured `input_too_large` error instead of scanning them.
+`--max-bytes N` (sanitize/scan, also `max_bytes` in config) rejects inputs larger than N UTF-8 bytes with a structured `input_too_large` error instead of scanning them.
 
 
-To install from the Gumroad download instead of a clone, run `pip install wheels/context_shield-1.1.0-py3-none-any.whl` in the extracted folder.
+To install from the Gumroad download instead of a clone, run `pip install wheels/context_shield_cli-1.2.0-py3-none-any.whl` in the extracted folder.
 
 ## Rules
 
@@ -101,11 +116,11 @@ Sanitized text is wrapped as:
 
 Forged boundary tags inside the payload are removed. `verify_fence` checks structure, nonce, digest, and absence of boundary escapes. Each receipt records original and sanitized SHA-256, action, findings, and stripped spans (removed content is recorded only by hash). `--receipt-log` appends receipts to a SHA-256 hash-chained JSONL log.
 
-## MCP tools
+## Batch sanitizing
 
-`sanitize_text`, `sanitize_batch`, `inspect_payload`, `verify_fence`, `shield_policy_info`. Both `Content-Length` framing (any header order, size bounded) and NDJSON framing are supported.
+`sanitize_batch` (library API) sanitizes a list of chunks and also checks directives split across chunk boundaries.
 
-See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for the real-world benchmark and [ci-templates/context-shield.yml](ci-templates/context-shield.yml) for the CI gate.
+See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for the real-world benchmark.
 
 ## Related tools
 

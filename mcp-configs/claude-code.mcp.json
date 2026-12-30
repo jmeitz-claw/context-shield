@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "context-shield": {
-      "command": "context-shield-mcp",
-      "args": []
-    }
-  }
-}

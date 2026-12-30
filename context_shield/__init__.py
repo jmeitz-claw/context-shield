@@ -1,6 +1,6 @@
 """ContextShield: deterministic, local-first untrusted-data sanitizer and prompt-injection defense."""
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 
 class ContextShieldError(Exception):

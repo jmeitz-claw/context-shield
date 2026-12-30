@@ -6,19 +6,16 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import __version__
 from .demo import demo_main
-from .reports import build_sarif, render_pr_comment, validate_sarif
 from .rules import SEVERITIES
 from .sanitizer import MODES, InputTooLargeError, ReceiptChain, SanitizeOptions, inspect_payload, sanitize_text, verify_fence
 
 TEXT_EXTS = {".txt", ".md", ".markdown", ".rst", ".html", ".htm", ".json", ".jsonl", ".eml", ".xml", ".csv", ".yaml", ".yml"}
 MAX_FILE_BYTES = 32 * 1024 * 1024
 
-CURSOR_MCP = {"mcpServers": {"context-shield": {"command": "context-shield-mcp", "args": []}}}
-CLAUDE_MCP = {"mcpServers": {"context-shield": {"command": "context-shield-mcp", "args": []}}}
 DEFAULT_CONFIG = {
     "mode": "strip",
     "fail_on": "high",
@@ -165,99 +162,73 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(c)
     c.add_argument("--json", action="store_true")
     c.add_argument("--out-json", default=None)
-    c.add_argument("--out-md", default=None)
-    c.add_argument("--out-sarif", default=None)
-    c.add_argument("--write-step-summary", action="store_true")
 
     v = sub.add_parser("verify-fence", help="Verify a fenced payload")
     v.add_argument("path")
     v.add_argument("--nonce", default=None)
     v.add_argument("--json", action="store_true")
 
-    sub.add_parser("mcp", help="Run the stdio MCP server")
-
-    i = sub.add_parser("init", help="Write MCP configs, CI template and default config")
-    i.add_argument("directory", nargs="?", default=".")
-    i.add_argument("--force", action="store_true")
-
     d = sub.add_parser("demo", help="Run the self-contained multi-vector demo")
     d.add_argument("--json", action="store_true")
 
-    rl = sub.add_parser("verify-log", help="Verify a hash-chained receipt log")
-    rl.add_argument("path")
     return parser
 
 
-def _init(directory: str, force: bool) -> int:
-    targets = {
-        os.path.join(directory, ".cursor", "mcp.json"): json.dumps(CURSOR_MCP, indent=2) + "\n",
-        os.path.join(directory, ".mcp.json"): json.dumps(CLAUDE_MCP, indent=2) + "\n",
-        os.path.join(directory, ".context-shield.json"): json.dumps(DEFAULT_CONFIG, indent=2) + "\n",
-        os.path.join(directory, ".github", "workflows", "context-shield.yml"): _ci_template(),
-    }
-    written = []
-    for path, content in targets.items():
-        if os.path.exists(path) and not force:
-            continue
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        written.append(path)
-    print(json.dumps({"written": written, "skipped_existing": [p for p in targets if p not in written]}, indent=2))
-    return 0
 
 
-def _ci_template() -> str:
-    here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ci-templates", "context-shield.yml")
-    if os.path.isfile(here):
-        with open(here, "r", encoding="utf-8") as fh:
-            return fh.read()
-    return CI_TEMPLATE_FALLBACK
 
 
-CI_TEMPLATE_FALLBACK = """name: ContextShield Corpus Hygiene Gate
 
-on:
-  pull_request:
-  workflow_dispatch:
 
-permissions:
-  contents: read
-  security-events: write
-  pull-requests: write
+LITE_PRO_COMMANDS = ("mcp", "init", "verify-log")
+LITE_PRO_OPTIONS = ("--out-md", "--out-sarif", "--write-step-summary")
+LITE_PRO_URL = "https://meitzcraft7.gumroad.com/l/ykcrdj"
 
-jobs:
-  context-shield:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install context-shield-cli
-      - name: Scan corpus
-        run: |
-          context-shield scan . --fail-on high \\
-            --out-json context-shield-report.json \\
-            --out-md context-shield-comment.md \\
-            --out-sarif context-shield.sarif \\
-            --write-step-summary
-      - if: always() && hashFiles('context-shield.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: context-shield.sarif
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: context-shield-report
-          path: |
-            context-shield-report.json
-            context-shield-comment.md
-            context-shield.sarif
-"""
+
+def _lite_pro_refusal(argv):
+    """Lite: Pro commands and report options are names only; explain and exit 2."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in LITE_PRO_COMMANDS:
+        sys.stderr.write("context-shield: '%s' is part of ContextShield Pro: %s\n" % (args[0], LITE_PRO_URL))
+        return 2
+    if args and args[0] == "scan":
+        for a in args[1:]:
+            name = a.split("=", 1)[0]
+            if name in LITE_PRO_OPTIONS:
+                sys.stderr.write("context-shield: '%s' is part of ContextShield Pro: %s\n" % (name, LITE_PRO_URL))
+                return 2
+    return None
+
+
+def render_text_report(report):
+    """Lite: plain text scan report (terminal output)."""
+    docs = list(report.get("documents", []))
+    summary = report.get("summary", {})
+    status = "FAIL" if summary.get("threshold_exceeded", 0) else "PASS"
+    lines = [
+        "ContextShield scan: %s" % status,
+        "documents %d, clean %d, with findings %d, threshold exceeded %d, findings %d, fail-on %s" % (
+            summary.get("total", len(docs)), summary.get("clean", 0), summary.get("with_findings", 0),
+            summary.get("threshold_exceeded", 0), summary.get("findings", 0), report.get("fail_on", "high")),
+    ]
+    rows = []
+    for d in docs:
+        for f in d.get("findings", []):
+            rows.append((d.get("path", ""), f))
+    for path, f in rows[:200]:
+        msg = "".join(ch if ch.isprintable() else " " for ch in str(f.get("message", "")))
+        lines.append("%s:%d %s %s %s" % (path, int(f.get("line", 1)), f.get("rule_id", ""), f.get("severity", ""), msg))
+    if len(rows) > 200:
+        lines.append("%d additional findings omitted." % (len(rows) - 200))
+    if not rows:
+        lines.append("No prompt-injection, smuggling, exfiltration, or secret findings.")
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    refusal = _lite_pro_refusal(argv)
+    if refusal is not None:
+        return refusal
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
@@ -307,21 +278,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 scrub_pii=bool(args.scrub_pii) or bool(cfg.get("scrub_pii", False)),
                                 exts=cfg.get("include_extensions"),
                                 max_bytes=args.max_bytes if args.max_bytes is not None else cfg.get("max_bytes"))
-            sarif = build_sarif(report)
-            problems = validate_sarif(sarif)
-            if problems:
-                raise CliError("internal SARIF validation failed: %s" % "; ".join(problems))
-            md = render_pr_comment(report)
             _write(args.out_json, json.dumps(report, indent=2, ensure_ascii=True) + "\n")
-            _write(args.out_md, md)
-            _write(args.out_sarif, json.dumps(sarif, indent=2, ensure_ascii=True) + "\n")
-            if args.write_step_summary and os.environ.get("GITHUB_STEP_SUMMARY"):
-                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-                    fh.write(md)
             if args.json:
                 sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
             else:
-                sys.stdout.write(md)
+                sys.stdout.write(render_text_report(report))
             if report["summary"].get("skipped_too_large"):
                 sys.stderr.write("context-shield: error: %d input(s) exceeded max_bytes and were not scanned\n" % report["summary"]["skipped_too_large"])
                 return 2
@@ -340,24 +301,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                      "" if res["valid"] else ": " + "; ".join(res["reasons"])))
             return 0 if res["valid"] else 1
 
-        if args.command == "mcp":
-            from .mcp_server import run_stdio_server
-            return run_stdio_server()
-
-        if args.command == "init":
-            if not os.path.isdir(args.directory):
-                raise CliError("directory not found: %s" % args.directory)
-            return _init(args.directory, args.force)
-
         if args.command == "demo":
             return demo_main(args.json)
 
-        if args.command == "verify-log":
-            if not os.path.isfile(args.path):
-                raise CliError("log not found: %s" % args.path)
-            ok, info = ReceiptChain.verify(args.path)
-            print(json.dumps(dict(info, valid=ok), indent=2))
-            return 0 if ok else 1
     except CliError as exc:
         sys.stderr.write("context-shield: error: %s\n" % exc)
         return 2

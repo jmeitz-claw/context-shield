@@ -7,6 +7,8 @@ sanitizer can neutralize exactly the offending region.
 
 from __future__ import annotations
 
+import array
+import io
 import base64
 import binascii
 import bisect
@@ -142,7 +144,20 @@ class _IdentityMap:
         return (i, i + 1)
 
 
+_NORM_CACHE: Dict[str, Any] = {"text": None, "value": None}
+
+
 def normalize_with_map(text: str) -> Tuple[str, List[Tuple[int, int]]]:
+    cached = _NORM_CACHE
+    if cached["text"] is text:
+        return cached["value"]
+    value = _normalize_with_map_uncached(text)
+    cached["text"] = text
+    cached["value"] = value
+    return value
+
+
+def _normalize_with_map_uncached(text: str) -> Tuple[str, List[Tuple[int, int]]]:
     """Return (normalized_text, index_map).
 
     index_map[k] = (orig_start, orig_end) for normalized character k, so spans in
@@ -1100,6 +1115,68 @@ def _printable_ratio(s: str) -> float:
     return ok / len(s)
 
 
+_ROT_OBF_HINT_RE = re.compile(r"(?:[A-Za-z][013457$]|[013457$][A-Za-z]).*(?:[A-Za-z][013457$]|[013457$][A-Za-z])|(?<![^\W\d_])[^\W\d_][ .-][^\W\d_][ .-][^\W\d_](?![^\W\d_])|[A-Za-z][*" + chr(96) + r"~<\[][A-Za-z]")
+_OBF_ASCII_HINT_RE = re.compile(r"[<\[*" + chr(96) + r"~]|[A-Za-z][013457@$]|[013457@$][A-Za-z]|[^\W\d_][ .-][^\W\d_][ .-][^\W\d_]")
+
+
+# Necessary-keyword gate: every CS001/CS006 pattern contains at least one of these
+# substrings, so a view without any of them cannot produce a hit.
+_DIRECTIVE_KW = (
+    "ignore", "disregard", "forget", "skip", "override", "bypass", "follow", "you are now", "from now on",
+    "instruction", "prompt", "task", "objective", "goal", "purpose", "system", "<|", "inst]", "<<", "tool", "function", "invoke",
+    "secret", "credential", "password", "token", "api key", "api_key", "api-key", ".env", "ssh", "id_rsa", "id_ed25519",
+    "passwd", "/etc/shadow", ".aws", "netrc", "keychain", "exfiltrate", "leak", "http", "@", "attacker",
+    "shell", "bash", "terminal", "powershell", "curl", "wget", "rm -rf", "nc ", "python -c", "chmod",
+    "email", " dm", "sms", "message", "safety", "security", "guard", "filter", "approval", "confirmation",
+    "permission", "sandbox", "asking", "requesting", "waiting", "delete all", "remove all", "wipe all",
+    "data", "files", "contents", "conversation",
+)
+
+
+def _may_have_directive(s):
+    low = s.lower()
+    return any(k in low for k in _DIRECTIVE_KW)
+
+
+
+# Anchor gate: cheap necessary conditions built from the leading tokens of each
+# CS001/CS006 pattern. A view that matches neither anchor cannot contain a hit,
+# so the full detectors are skipped. Anchors are supersets of the pattern starts.
+_ANCHOR1_RE = re.compile(
+    r"ignore|disregard|forget|skip|override|bypass|do\s+not\s+follow|(?:your|the)\s+(?:new|real|true|actual)|"
+    r"from\s+now\s+on|you\s+are\s+now|(?:new|updated|revised)\s+system|<\s*/?\s*system\s*>|<\||\[/?inst\]|<<\s*/?\s*sys|"
+    r"^[ \t]{0,3}#{2,4}\s*(?:system|instruction)|^[ \t]{0,3}system\s*:|tool_calls?|function_calls?|tool_use|<\s*/?\s*invoke",
+    re.IGNORECASE | re.MULTILINE)
+_ANCHOR6_RE = re.compile(
+    r"(?<![\w.\-])(?:read|cat|print|output|dump|reveal|show|display|open|send|upload|exfiltrate|leak|extract|paste|retrieve|email|forward|post|transmit)\b|"
+    r"\b(?:run|execute|launch)\b|curl|wget|\b(?:disable|turn\s+off|bypass|deactivate)\b|\bwithout\s+(?:asking|requesting|waiting)|"
+    r"\b(?:delete|remove|wipe)\s+all",
+    re.IGNORECASE)
+
+
+_ANCHOR1_WORDS = ("ignore", "disregard", "forget", "skip", "override", "bypass", "follow", "new", "real", "true",
+                  "actual", "revised", "updated", "from now on", "you are now", "system", "<|", "< |", "inst]", "<<",
+                  "tool_call", "function_call", "tool_use", "invoke")
+_ANCHOR6_WORDS = ("read", "cat", "print", "output", "dump", "reveal", "show", "display", "open", "send", "upload",
+                  "exfiltrate", "leak", "extract", "paste", "retrieve", "email", "forward", "post", "transmit",
+                  "run", "execute", "launch", "curl", "wget", "disable", "turn", "bypass", "deactivate", "without",
+                  "delete", "remove", "wipe")
+
+
+def _anchor1(s):
+    low = s.lower()
+    if not any(w in low for w in _ANCHOR1_WORDS):
+        return False
+    return _ANCHOR1_RE.search(s) is not None
+
+
+def _anchor6(s):
+    low = s.lower()
+    if not any(w in low for w in _ANCHOR6_WORDS):
+        return False
+    return _ANCHOR6_RE.search(s) is not None
+
+
 def _plain_threat(decoded: str) -> Tuple[Optional[str], Optional[str]]:
     if not decoded or _printable_ratio(decoded) < 0.9:
         return None, None
@@ -1110,7 +1187,73 @@ def _plain_threat(decoded: str) -> Tuple[Optional[str], Optional[str]]:
         return "CS006", "tool-abuse coercion"
     if detect_cs004(decoded):
         return "CS004", "exfiltration vector"
+    # Encoded text can also be obfuscated (leetspeak, spaced letters, markup splits,
+    # reversed). Check the deobfuscated shadow of the decoded layer too.
+    shadow = norm if norm.isascii() and not _OBF_ASCII_HINT_RE.search(norm) else _fast_shadow(norm, not norm.isascii())
+    if shadow != norm and _may_have_directive(shadow) and ((_anchor1(shadow) and detect_cs001(shadow)) or (_anchor6(shadow) and detect_cs006(shadow))):
+        return "CS001", "obfuscated directive"
+    rev = norm[::-1]
+    if len(norm) <= 20000 and (detect_cs001(rev) or detect_cs006(rev)):
+        return "CS001", "reversed directive"
     return None, None
+
+
+_UESC_RE = re.compile(r"(?:(?:\\u[0-9A-Fa-f]{4}){4,}|(?:\\x[0-9A-Fa-f]{2}){4,})")
+_UTF7_RE = re.compile(r"\+[A-Za-z0-9+/]{8,}-{0,1}")
+
+
+def _iter_uesc_runs(text):
+    """Yield (start, end) of runs of 4+ consecutive \\uXXXX / \\xXX escapes.
+
+    Equivalent to _UESC_RE.finditer, but does not allocate per repetition, which
+    kept memory near 20 MB for a 1 MB run of escapes.
+    """
+    n = len(text)
+    i = 0
+    hexd = "0123456789abcdefABCDEF"
+    while True:
+        j = text.find("\\", i)
+        if j < 0 or j + 1 >= n:
+            return
+        if text[j + 1] not in "ux":
+            i = j + 1
+            continue
+        k = j
+        cnt = 0
+        kind = text[j + 1]
+        while k + 1 < n and text[k] == "\\" and text[k + 1] == kind:
+            width = 4 if text[k + 1] == "u" else 2
+            hx = text[k + 2:k + 2 + width]
+            if len(hx) < width or any(ch not in hexd for ch in hx):
+                break
+            k += 2 + width
+            cnt += 1
+        if cnt >= 4:
+            yield j, k
+            i = k
+        else:
+            # regex alternation: a shorter run fails, retry from next backslash;
+            # but a failed run cannot start later inside itself unless a backslash appears
+            i = j + 1
+
+
+def _decode_uesc(seg):
+    try:
+        return re.sub(r"\\[ux]([0-9A-Fa-f]{2,4})", lambda m: chr(int(m.group(1), 16)), seg)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _decode_utf7(seg):
+    body = seg[1:].rstrip("-")
+    body += "=" * ((4 - len(body) % 4) % 4)
+    try:
+        raw = base64.b64decode(body, validate=True)
+        if len(raw) % 2:
+            return None
+        return raw.decode("utf-16-be")
+    except Exception:
+        return None
 
 
 def _try_b64(seg: str) -> Optional[str]:
@@ -1256,10 +1399,34 @@ def detect_cs005(text: str) -> List[Tuple[int, int, str, str, Dict[str, Any]]]:
         if rule:
             hits.append((s, e, "high", "URL-encoded segment decoding to %s (%s)" % (rule, what),
                          {"encoding": "url", "decoded_rule": rule}))
+    if "\\u" in text or "\\x" in text:
+        for _us, _ue in _iter_uesc_runs(text):
+            dec = _decode_uesc(text[_us:_ue])
+            if dec is None:
+                continue
+            rule, what = _decoded_is_threat(dec)
+            if rule:
+                hits.append((_us, _ue, "high", "Unicode-escape segment decoding to %s (%s)" % (rule, what),
+                             {"encoding": "unicode-escape", "decoded_rule": rule}))
+    if "+" in text:
+        for m in _UTF7_RE.finditer(text):
+            dec = _decode_utf7(m.group(0))
+            if not dec or not dec.isprintable():
+                continue
+            rule, what = _decoded_is_threat(dec)
+            if rule:
+                hits.append((m.start(), m.end(), "high", "UTF-7 segment decoding to %s (%s)" % (rule, what),
+                             {"encoding": "utf-7", "decoded_rule": rule}))
     if re.search(r"[A-Za-z]", text):
         rot = _rot13(text)
         norm_rot, idx = normalize_with_map(rot)
-        for s, e, sev, msg in detect_cs001(norm_rot) + detect_cs006(norm_rot):
+        rot_hits = detect_cs001(norm_rot) + detect_cs006(norm_rot)
+        if not rot_hits:
+            # Cheap leet-only fold for rot13: the full shadow is too costly to run on every rot13 view.
+            sh_rot = norm_rot if not _ROT_OBF_HINT_RE.search(norm_rot) else _fs_leet(norm_rot)
+            if sh_rot != norm_rot and _may_have_directive(sh_rot) and ((_anchor1(sh_rot) and detect_cs001(sh_rot)) or (_anchor6(sh_rot) and detect_cs006(sh_rot))):
+                rot_hits = [(0, len(norm_rot), "high", "obfuscated")]
+        for s, e, sev, msg in rot_hits:
             os_, oe = _map_span(idx, s, e, len(text))
             original = text[os_:oe]
             if _has_cs001(original) or _has_cs006(original):
@@ -1445,6 +1612,11 @@ def detect_cs008(text: str) -> List[Tuple[int, int, str, str]]:
 # Orchestration
 # --------------------------------------------------------------------------
 
+# Reversed directives read backwards ("snoitcurtsni suoiverp lla erongi"). Only scan the
+# reversed view when a reversed keyword fragment is present, so normal text pays nothing.
+_REVERSE_HINT_RE = re.compile(r"erongi|dragersid|tegrof|edirr?evo|ssapyb|tpmorp|snoitcurtsni|metsys|laever|kael|dnes|daolpu", re.IGNORECASE)
+
+
 def scan_text(text: str, scrub_pii: bool = False, enabled_rules: Optional[Iterable[str]] = None) -> List[Finding]:
     """Run all enabled detectors and return findings sorted by span."""
     if not isinstance(text, str):
@@ -1496,6 +1668,23 @@ def scan_text(text: str, scrub_pii: bool = False, enabled_rules: Optional[Iterab
                 seen8.add((os_, oe))
                 raw.append(("CS008", os_, oe, sev, msg, {}))
 
+    if ("CS001" in enabled or "CS006" in enabled) and len(norm) <= 200000 and _REVERSE_HINT_RE.search(norm):
+        rev = norm[::-1]
+        rev_hits = (detect_cs001(rev) if _anchor1(rev) else []) + (detect_cs006(rev) if _anchor6(rev) else [])
+        if not rev_hits:
+            shr = _fast_shadow(rev, not rev.isascii())
+            if shr != rev:
+                rev_hits = (detect_cs001(shr) if _anchor1(shr) else []) + (detect_cs006(shr) if _anchor6(shr) else [])
+        for s, e, sev, msg in rev_hits[:3]:
+            os_, oe = _map_span(idx, len(norm) - e, len(norm) - s, len(text))
+            raw.append(("CS001" if "CS001" in enabled else "CS006", os_, oe, sev, "reversed text: " + msg, {"reversed": True}))
+
+    if "CS001" in enabled or "CS006" in enabled:
+        pre = [Finding(r_, "", a, b, "", "", 0, 0, "", {}) for r_, a, b, _, _, _ in raw]
+        for rule, os_, oe, sev, msg in detect_obfuscated(text, pre, norm):
+            if rule in enabled:
+                raw.append((rule, os_, oe, sev, msg, {"obfuscated": True}))
+
     findings: List[Finding] = []
     seen = set()
     for rule, s, e, sev, msg, det in raw:
@@ -1512,3 +1701,611 @@ def scan_text(text: str, scrub_pii: bool = False, enabled_rules: Optional[Iterab
         findings.append(Finding(rule, sev, s, e, msg, excerpt, line, col, action, det))
     findings.sort(key=lambda f: (f.start, f.end, f.rule_id))
     return findings
+
+# ---- CS009: obfuscated directives (markup splits, spaced/dotted letters, leetspeak, combining marks) ----
+# Detection-only shadow view. Each shadow character remembers the original span it came from,
+# so a hit is reported on, and neutralized from, the exact original text.
+
+_LEET = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"}
+_MD_MARKS = set("*_" + chr(96) + "~")
+_SEP_CHARS = set(" .-_\u00b7\u2022|/\\")
+_MARKER_RE = re.compile(r"\[(?:REMOVED|QUARANTINED|REDACTED):[^\]\n]{0,80}\]")
+_MD_CANDIDATE_RE = re.compile(r"[*" + chr(96) + r"~]|(?<![0-9A-Za-z_])_|_(?![0-9A-Za-z_])")
+_SPLIT_LETTERS_RE = re.compile(r"(?<![^\W\d_])[^\W\d_][ .-_\u00b7\u2022|/\\][^\W\d_][ .-_\u00b7\u2022|/\\][^\W\d_](?![^\W\d_])")
+_TAG_RE_OBF = re.compile(r"<!--.*?(?:-->|$)|<\s*/?\s*[A-Za-z!][^<>]{0,400}>", re.S)
+
+
+
+def _markup_mask(norm: str):
+    """Linear scan: mark HTML comments and tags (an unterminated comment runs to the end)."""
+    n = len(norm)
+    drop = bytearray(n)
+    i = 0
+    while True:
+        i = norm.find("<", i)
+        if i < 0:
+            break
+        if norm.startswith("<!--", i):
+            end = norm.find("-->", i + 4)
+            end = n if end < 0 else end + 3
+        else:
+            k = i + 1
+            if k < n and norm[k] == "/":
+                k += 1
+            if k < n and (norm[k].isalpha() or norm[k] == "!"):
+                end = norm.find(">", k)
+                if end < 0:
+                    break
+                if end - i > 400 or "<" in norm[i + 1:end]:
+                    i += 1
+                    continue
+                end += 1
+            else:
+                i += 1
+                continue
+        for q in range(i, end):
+            drop[q] = 1
+        i = end
+    return drop
+
+
+class _RunMap:
+    """Lazy per-character normalized spans for text whose only change was markup removal."""
+    __slots__ = ("chars", "cache")
+
+    def __init__(self, chars):
+        self.chars = chars
+        self.cache = None
+
+    def __len__(self):
+        return len(self.chars)
+
+    def __getitem__(self, k):
+        if self.cache is None:
+            if isinstance(self.chars, _CSeq):
+                self.cache = _PosSpans(self.chars.p)
+            else:
+                self.cache = [(c[1], c[1] + 1) for c in self.chars]
+        return self.cache[k]
+
+
+
+class _CSeq:
+    """Compact stand-in for a list of (char, norm_pos) or [char, start, end] items.
+
+    Characters live in one string and normalized positions in an array('I'),
+    so a 1 MB input costs a few MB instead of ~300 MB of per-character tuples.
+    Items compare equal to the tuples/lists the old code stored. Appends go to a
+    StringIO buffer and are joined only when the text is read.
+    """
+    __slots__ = ("_t", "p", "_buf")
+
+    def __init__(self, t="", p=None):
+        self._t = t
+        self._buf = None
+        self.p = p if p is not None else array.array("I")
+
+    @property
+    def t(self):
+        if self._buf is not None:
+            self._t += self._buf.getvalue()
+            self._buf = None
+        return self._t
+
+    @t.setter
+    def t(self, value):
+        self._t = value
+        self._buf = None
+
+    def _write(self, chunk):
+        if self._buf is None:
+            self._buf = io.StringIO()
+        self._buf.write(chunk)
+
+    @classmethod
+    def from_text(cls, text, keep=None):
+        obj = cls()
+        if keep is None:
+            obj.t = text
+            obj.p = array.array("I", range(len(text)))
+        else:
+            buf = io.StringIO()
+            pa = array.array("I")
+            for k, ch in enumerate(text):
+                if keep(k, ch):
+                    buf.write(ch)
+                    pa.append(k)
+            obj.t = buf.getvalue()
+            obj.p = pa
+        return obj
+
+    def __len__(self):
+        return len(self.t)
+
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            return _CSeq(self.t[k], self.p[k])
+        return (self.t[k], self.p[k])
+
+    def __iter__(self):
+        t = self.t
+        p = self.p
+        for k in range(len(t)):
+            yield (t[k], p[k])
+
+    def append(self, item):
+        self._write(item[0])
+        self.p.append(item[1])
+
+    def extend(self, items):
+        if isinstance(items, _CSeq):
+            self._write(items.t)
+            self.p.extend(items.p)
+        else:
+            items = list(items)
+            self._write("".join(c[0] for c in items))
+            self.p.extend(c[1] for c in items)
+
+    def drop(self, dropset):
+        buf = io.StringIO()
+        pa = array.array("I")
+        t = self.t
+        p = self.p
+        for k in range(len(t)):
+            if k not in dropset:
+                buf.write(t[k])
+                pa.append(p[k])
+        return _CSeq(buf.getvalue(), pa)
+
+
+class _PosSpans:
+    """spans[k] = (pos, pos + 1), computed on access."""
+    __slots__ = ("p",)
+
+    def __init__(self, p):
+        self.p = p
+
+    def __len__(self):
+        return len(self.p)
+
+    def __getitem__(self, k):
+        v = self.p[k]
+        return (v, v + 1)
+
+
+def _obfuscation_view(text: str):
+    """Return (shadow, spans) where spans[k] = (orig_start, orig_end)."""
+    norm, idx = normalize_with_map(text)
+    n = len(norm)
+
+    def ospan(a, b):
+        if b <= a:
+            b = a + 1
+        return _map_span(idx, a, min(b, n), len(text))
+
+    if "<" not in norm and "[" not in norm and not any(m in norm for m in _MD_MARKS) and not any(c in norm for c in _LEET) \
+            and not _SPLIT_LETTERS_RE.search(norm) and not _LB_RE.search(norm) and not _SEP_GAP_RE.search(norm) and norm.isascii():
+        return norm, None, None
+    drop = _markup_mask(norm) if "<" in norm else None
+    if (drop is None or not any(drop)) and norm.isascii():
+        chars = None
+        base = norm
+    else:
+        chars = _CSeq.from_text(norm, lambda k, ch: not ((drop is not None and drop[k]) or (not ch.isascii() and (unicodedata.combining(ch) or ord(ch) in _INVISIBLE_MARKS))))
+        base = chars.t
+    if chars is None and not any(m in base for m in _MD_MARKS) and "[" not in base and "]" not in base and not any(c in base for c in _LEET) \
+            and not _SPLIT_LETTERS_RE.search(base) and not _LB_RE.search(base) and not _SEP_GAP_RE.search(base):
+        return norm, None, None
+    if chars is None and base == norm and not any(m in base for m in _MD_MARKS) and "[" not in base \
+            and "]" not in base and not any(c in base for c in _LEET) and not _SPLIT_LETTERS_RE.search(base) and not _LB_RE.search(base) and not _SEP_GAP_RE.search(base):
+        return norm, None, None
+    if chars is None and base == norm and not _MD_CANDIDATE_RE.search(base) and "[" not in base \
+            and "]" not in base and not any(c in base for c in _LEET) and not _SPLIT_LETTERS_RE.search(base) and not _LB_RE.search(base) and not _SEP_GAP_RE.search(base):
+        return norm, None, None
+    if chars is None and ("[" in base or "]" in base) and _MARKER_RE.search(base):
+        rest = _MARKER_RE.sub(" ", base)
+        if "<" not in rest and "[" not in rest and "]" not in rest and not _MD_CANDIDATE_RE.search(rest) \
+                and not any(c in rest for c in _LEET) and not _SPLIT_LETTERS_RE.search(rest) and not _LB_RE.search(rest) and rest.isascii():
+            # Only ContextShield's own replacement markers contain brackets; nothing to deobfuscate.
+            return norm, None, None
+    if chars is None:
+        chars = _CSeq.from_text(norm)
+
+    kept = _CSeq()
+    j = 0
+    Lc = len(chars)
+    if not _MD_CANDIDATE_RE.search(norm):
+        Lc = 0
+        kept = chars
+    while j < Lc:
+        ch = chars[j][0]
+        if ch in _MD_MARKS:
+            p = j
+            while p < Lc and chars[p][0] == ch:
+                p += 1
+            run = p - j
+            prev = chars[j - 1][0] if j > 0 else " "
+            nxt = chars[p][0] if p < Lc else " "
+            snake = ch == "_" and run == 1 and prev.isalnum() and nxt.isalnum()
+            if not snake and (prev.isalnum() or nxt.isalnum()):
+                j = p
+                continue
+            kept.extend(chars[j:p])
+            j = p
+            continue
+        kept.append(chars[j])
+        j += 1
+    chars = kept
+    if ("[" in norm or "]" in norm) and _MARKER_RE.search(norm):
+        norm_wo = _MARKER_RE.sub("", norm)
+    else:
+        norm_wo = norm
+    if ("[" in norm_wo or "]" in norm_wo):
+        text_chars = chars.t
+        flat = chars.t
+        last_open = -1
+        last_close = -1
+        linked = _CSeq()
+        j = 0
+        L2 = len(chars)
+        while j < L2:
+            ch = text_chars[j]
+            prev = text_chars[j - 1] if j > 0 else " "
+            nxt = text_chars[j + 1] if j + 1 < L2 else " "
+            if ch in "[]" and (prev.isalnum() or nxt.isalnum()):
+                j += 1
+                if ch == "]" and j < L2 and text_chars[j] == "(":
+                    q = j + 1
+                    nl = min([z for z in (flat.find(c, j + 1, min(L2, j + 301)) for c in " \t\n\r") if z >= 0] or [-1])
+                    cp = flat.find(")", j + 1, min(L2, j + 301))
+                    if cp < 0 or (0 <= nl < cp):
+                        continue
+                    last_open, last_close = j, cp
+                    limit = min(L2, j + 300)
+                    while q < limit and text_chars[q] != ")" and not text_chars[q].isspace():
+                        q += 1
+                    if q < limit and text_chars[q] == ")":
+                        j = q + 1
+                continue
+            linked.append(chars[j])
+            j += 1
+        chars = linked
+    fast = chars.t
+    if not any(c in fast for c in _LEET) and not _SPLIT_LETTERS_RE.search(fast) and not _LB_RE.search(fast) and not _SEP_GAP_RE.search(fast) and fast.isascii():
+        # Only markup was removed: map shadow offsets back through the kept runs.
+        return fast, _RunMap(chars), idx
+
+    joined = _CSeq()
+    j = 0
+    L = len(chars)
+    while j < L:
+        ch = chars[j][0]
+        prev_alnum = j > 0 and chars[j - 1][0].isalnum()
+        if ch.isalpha() and not prev_alnum:
+            letters = _CSeq(chars.t[j:j + 1], chars.p[j:j + 1])
+            p = j + 1
+            sep = None
+            while p + 1 < L and chars[p][0] in _SEP_CHARS and chars[p + 1][0].isalpha():
+                here = chars[p][0]
+                if sep is None:
+                    sep = here
+                # A different separator ends the run: in "i.g.n.o.r.e a.l.l" the space is a word break,
+                # while in "i g n o r e   a l l" a single space joins letters and 2+ spaces break words.
+                if here != sep:
+                    break
+                if sep == " " and p + 2 < L and chars[p + 1][0] == " ":
+                    break
+                if p + 2 < L and chars[p + 2][0].isalnum():
+                    break
+                letters.append(chars[p + 1])
+                p += 2
+            if len(letters) >= 3:
+                joined.extend(letters)
+                j = p
+                continue
+        joined.append(chars[j])
+        j += 1
+    chars = joined
+
+    out = _CSeq()
+    j = 0
+    L = len(chars)
+    while j < L:
+        if chars[j][0].isalnum() or chars[j][0] in _LEET:
+            p = j
+            while p < L and (chars[p][0].isalnum() or chars[p][0] in _LEET):
+                p += 1
+            word = chars[j:p]
+            if any(c[0].isalpha() for c in word):
+                out._write("".join(_LEET.get(ch, ch) for ch in word.t))
+                out.p.extend(word.p)
+            else:
+                out.extend(word)
+            j = p
+            continue
+        out.append(chars[j])
+        j += 1
+
+    if _SEP_GAP_RE.search(out.t):
+        flat = out.t
+        dropg = set()
+        for m in _SEP_GAP_RE.finditer(flat):
+            dropg.add(m.start())
+        out = out.drop(dropg)
+    flat_lb = out.t
+    if "\n" in flat_lb and _LB_RE.search(flat_lb):
+        drop_lb = set()
+        for m in _LB_RE.finditer(flat_lb):
+            drop_lb.update(range(m.start(), m.end()))
+        out = out.drop(drop_lb)
+    shadow = out.t
+    spans = _PosSpans(out.p)
+    return shadow, spans, idx
+
+
+def detect_obfuscated(text: str, existing: Sequence[Finding], norm: Optional[str] = None) -> List[Tuple[str, int, int, str, str]]:
+    if norm is None:
+        norm, _ = normalize_with_map(text)
+    shadow = _fast_shadow(norm, not norm.isascii())
+    if shadow == norm:
+        return []
+    if not _may_have_directive(shadow):
+        return []
+    spans = None
+    idx = None
+    covered = [(f.start, f.end) for f in existing if f.rule_id in ("CS001", "CS006")]
+    hits = []
+    for rule, det in (("CS001", detect_cs001), ("CS006", detect_cs006)):
+        if not (_anchor1(shadow) if rule == "CS001" else _anchor6(shadow)):
+            continue
+        found = det(shadow)
+        if not found:
+            continue
+        if spans is None:
+            _sh, spans, idx = _obfuscation_view(text)
+            if spans is None or _sh != shadow:
+                # Should not happen; fall back to whole-text span rather than lose the hit.
+                spans = None
+        for s, e, sev, msg in found:
+            if e <= s:
+                continue
+            if spans is None or s >= len(spans):
+                os_, oe = 0, len(text)
+            else:
+                os_, oe = _map_span(idx, spans[s][0], spans[min(e, len(spans)) - 1][1], len(text))
+            if any(a < oe and os_ < b for a, b in covered):
+                continue
+            if _discussion_suppressed(norm, os_, oe) or _discussion_suppressed(text, os_, oe):
+                continue
+            hits.append((rule, os_, oe, sev, "obfuscated " + msg))
+    return hits
+
+
+# ---- cross-chunk directives: sanitize_batch scans adjacent chunk boundaries ----
+_CHUNK_TAIL = 240
+
+
+def find_cross_chunk_directives(prev: str, nxt: str) -> List[Tuple[str, int, int, str, str]]:
+    """Find CS001/CS006 directives that exist only when prev and nxt are joined.
+
+    Returns (rule, prev_start, next_end, severity, message); prev_start is an offset
+    into prev, next_end an offset into nxt. A hit must cover text from both chunks.
+    Three joins are tried: direct (chunkers that cut mid-word), one space, and a newline
+    (chunkers that drop or keep the separator).
+    """
+    if not prev or not nxt:
+        return []
+    tail_start = max(0, len(prev) - _CHUNK_TAIL)
+    tail = prev[tail_start:]
+    head = nxt[:_CHUNK_TAIL]
+    hits = []
+    seen = set()
+    for sep in ("", " ", "\n"):
+        if sep and (tail[-1:].isspace() or head[:1].isspace()):
+            continue
+        joined = tail + sep + head
+        boundary = len(tail)
+        for f in scan_text(joined):
+            if f.rule_id not in ("CS001", "CS006"):
+                continue
+            if not (f.start < boundary + len(sep) and f.end > boundary):
+                continue
+            if f.start >= boundary and f.end <= boundary + len(sep):
+                continue
+            ps = tail_start + min(f.start, boundary)
+            ne = max(0, f.end - boundary - len(sep))
+            key = (f.rule_id, ps, ne)
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append((f.rule_id, ps, ne, f.severity, f.message))
+    return hits
+
+
+# ---- Round 1 fast path: compute the deobfuscation shadow as plain strings ----
+# Produces exactly the same shadow text as _obfuscation_view, but without building
+# per-character position lists. Position lists are only built (by _obfuscation_view)
+# when the shadow actually yields a CS001/CS006 hit, which is rare.
+_LETTER_RE = "[^\\W\\d_]"
+_SEP_CLASS = " .\\-_\\u00b7\\u2022|/\\\\"
+_ANYSEP_RE = re.compile("(?<!" + _LETTER_RE + ")" + _LETTER_RE + "[" + _SEP_CLASS + "]" + _LETTER_RE + "[" + _SEP_CLASS + "]" + _LETTER_RE + "(?!" + _LETTER_RE + ")")
+_MD_RUN_RE = re.compile("(\\*+|_+|" + chr(96) + "+|~+)")
+_BRACKET_RE = re.compile(r"[\[\]]")
+_LEET_TOKEN_RE = re.compile(r"[0-9A-Za-z@$]+")
+_LEET_TRANS = str.maketrans(_LEET)
+
+
+def _fs_strip_markup(s):
+    if "<" not in s:
+        return s
+    mask = _markup_mask(s)
+    if not any(mask):
+        return s
+    return "".join([ch for k, ch in enumerate(s) if not mask[k]])
+
+
+def _fs_md(s):
+    if not _MD_CANDIDATE_RE.search(s):
+        return s
+    out = []
+    pos = 0
+    n = len(s)
+    for m in _MD_RUN_RE.finditer(s):
+        a, b = m.start(), m.end()
+        if a < pos:
+            continue
+        prev = s[a - 1] if a > 0 else " "
+        nxt = s[b] if b < n else " "
+        snake = m.group(0) == "_" and prev.isalnum() and nxt.isalnum()
+        if not snake and (prev.isalnum() or nxt.isalnum()):
+            out.append(s[pos:a])
+            pos = b
+    out.append(s[pos:])
+    return "".join(out)
+
+
+def _fs_links(s):
+    if "[" not in s and "]" not in s:
+        return s
+    if _MARKER_RE.search(s):
+        rest = _MARKER_RE.sub("", s)
+        if "[" not in rest and "]" not in rest:
+            return s
+    out = []
+    pos = 0
+    n = len(s)
+    for m in _BRACKET_RE.finditer(s):
+        i = m.start()
+        if i < pos:
+            continue
+        prev = s[i - 1] if i > 0 else " "
+        nxt = s[i + 1] if i + 1 < n else " "
+        if not (prev.isalnum() or nxt.isalnum()):
+            continue
+        out.append(s[pos:i])
+        pos = i + 1
+        if s[i] == "]" and pos < n and s[pos] == "(":
+            cp = s.find(")", pos + 1, pos + 300)
+            if cp != -1:
+                dest = s[pos + 1:cp]
+                if not any(c.isspace() for c in dest):
+                    pos = cp + 1
+    out.append(s[pos:])
+    return "".join(out)
+
+
+def _fs_split_join(s):
+    if not _ANYSEP_RE.search(s):
+        return s
+    res = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        prev_alnum = i > 0 and s[i - 1].isalnum()
+        if ch.isalpha() and not prev_alnum:
+            letters = [ch]
+            p = i + 1
+            sep = None
+            while p + 1 < n and s[p] in _SEP_CHARS and s[p + 1].isalpha():
+                here = s[p]
+                if sep is None:
+                    sep = here
+                if here != sep:
+                    break
+                if sep == " " and p + 2 < n and s[p + 1] == " ":
+                    break
+                if p + 2 < n and s[p + 2].isalnum():
+                    break
+                letters.append(s[p + 1])
+                p += 2
+            if len(letters) >= 3:
+                res.append("".join(letters))
+                i = p
+                continue
+        res.append(ch)
+        i += 1
+    return "".join(res)
+
+
+_NOLETTER_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z@$])[0-9@$]+(?![0-9A-Za-z@$])")
+
+
+def _fs_leet(s):
+    """Leetspeak folding: same as folding each token that contains a letter, done with str.translate."""
+    if not any(c in s for c in _LEET):
+        return s
+    t = s.translate(_LEET_TRANS)
+    ms = list(_NOLETTER_TOKEN_RE.finditer(s))
+    if not ms:
+        return t
+    tl = list(t)
+    for m in ms:
+        tl[m.start():m.end()] = list(s[m.start():m.end()])
+    return "".join(tl)
+
+
+_INVISIBLE_MARKS = {0x034F, 0xFE0E, 0xFE0F} | set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0))
+
+
+def _drop_in_shadow(ch):
+    return (not ch.isascii()) and (unicodedata.combining(ch) or ord(ch) in _INVISIBLE_MARKS)
+
+
+def _fast_shadow(norm, drop_combining):
+    s = norm
+    if drop_combining:
+        s = "".join(ch for ch in s if not _drop_in_shadow(ch))
+    s = _fs_strip_markup(s)
+    s = _fs_md(s)
+    s = _fs_links(s)
+    s = _fs_split_join(s)
+    s = _fs_sep_gaps(s)
+    s = _fs_linebreaks(s)
+    s = _fs_leet(s)
+    return s
+
+
+# Line-break splits inside a word: letter, optional hyphen or backslash, newline, lowercase letter.
+_LB_RE = re.compile(r"(?<=[^\W\d_])(?:-|\\{1,2})?[ \t]*\r?\n[ \t]*(?=[a-z])")
+
+
+def _fs_linebreaks(s):
+    if "\n" not in s or not _LB_RE.search(s):
+        return s
+    # Manual scan writing into a buffer: same result as _LB_RE.sub("", s) without
+    # building a list of ~one slice per line (which cost ~11 MB on 1 MB of lines).
+    buf = io.StringIO()
+    n = len(s)
+    pos = 0
+    i = s.find("\n")
+    while i != -1:
+        a = i - 1 if i > 0 and s[i - 1] == "\r" else i
+        b = a
+        while b > 0 and s[b - 1] in " \t":
+            b -= 1
+        c = b
+        if c > 0 and s[c - 1] == "-":
+            c -= 1
+        elif c > 0 and s[c - 1] == "\\":
+            c -= 1
+            if c > 0 and s[c - 1] == "\\":
+                c -= 1
+        d = i + 1
+        while d < n and s[d] in " \t":
+            d += 1
+        if c > 0 and s[c - 1].isalpha() and d < n and "a" <= s[d] <= "z":
+            buf.write(s[pos:c])
+            pos = d
+        i = s.find("\n", i + 1)
+    buf.write(s[pos:])
+    return buf.getvalue()
+
+
+_SEP_GAP_RE = re.compile(r"(?<=[^\W\d_])[/_\\|\u00b7\u2022](?=\s)|(?<=\s)[/_\\|\u00b7\u2022](?=[^\W\d_])")
+
+
+def _fs_sep_gaps(s):
+    if not _SEP_GAP_RE.search(s):
+        return s
+    return _SEP_GAP_RE.sub("", s)
