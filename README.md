@@ -4,9 +4,9 @@ PyPI package name: **context-shield-cli** (`pip install context-shield-cli`). Th
 
 **ContextShield cleans web pages, emails, and files on your computer before an AI agent reads them, removing hidden instructions and secrets.**
 
-The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/ykcrdj)** for $39, one-time.
+The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/ykcrdj)** for a pay-what-you-want price starting at $9 (suggested $19), one-time.
 
-Also available as the **[Agent Safety Bundle](https://meitzcraft7.gumroad.com/l/cqzwpx)**: ContextShield, ToolGate, and MCPLock together for $69, one-time ($127 if bought separately).
+Also available as the **[Agent Safety Bundle](https://meitzcraft7.gumroad.com/l/cqzwpx)**: ContextShield, ToolGate, and MCPLock together for $29, one-time ($37 if bought separately).
 
 Python 3.9 or newer. Uses only the Python standard library.
 
